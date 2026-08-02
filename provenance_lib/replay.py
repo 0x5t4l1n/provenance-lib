@@ -200,8 +200,6 @@ def replay_provenance(payload: Union[FileName, ProvDAG],
             "'touchless' replay from provenance is tracked in "
             "https://github.com/qiime2/provenance-lib/issues/98")
 
-    # The ProvDAGParser handles ProvDAGs quickly, so we can just throw whatever
-    # payload we get at this instead of maintaining per-data-type functions
     dag = ProvDAG(
         payload, validate_checksums, parse_metadata, recurse, verbose)
 
@@ -209,7 +207,6 @@ def replay_provenance(payload: Union[FileName, ProvDAG],
                        use_recorded_metadata=use_recorded_metadata,
                        dump_recorded_metadata=dump_recorded_metadata,
                        verbose=verbose, md_out_fp=md_out_fp)
-    # build order is handled by use.render, so doesn't matter here
     if not suppress_header:
         cfg.use.build_header()
         cfg.use.build_footer(dag)
@@ -241,7 +238,6 @@ def group_by_action(dag: ProvDAG, nodes: Iterator[UUID]) -> ActionCollections:
         if dag.node_has_provenance(node_id):
             data = dag.get_node_data(node_id)
             action_id = data.action._execution_details['uuid']
-            # neither imports nor older archive versions track output-names
             if (o_n := data.action.output_name) is not None:
                 output_name = o_n
             else:
@@ -269,7 +265,6 @@ def build_usage_examples(dag: ProvDAG, cfg: ReplayConfig):
         build_no_provenance_node_usage(n_data, node_id, usg_ns, cfg)
 
     for action_id in (std_actions := actions.std_actions):
-        # We are replaying actions not nodes, so any associated node works
         some_node_id_from_this_action = next(iter(std_actions[action_id]))
         n_data = dag.get_node_data(some_node_id_from_this_action)
         if n_data.action.action_type == 'import':
@@ -282,14 +277,6 @@ def build_no_provenance_node_usage(node: Optional[ProvNode],
                                    uuid: UUID,
                                    ns: NamespaceCollections,
                                    cfg: ReplayConfig):
-    """
-    Given a ProvNode (with no provenance), does something useful with it.
-    Returns nothing, modifying the passed usage instance in place.
-
-    # Basically:
-    use.comment("Some context")
-    use.comment("no-provenance nodes and descriptions")
-    """
     if not cfg.no_provenance_context_has_been_printed:
         cfg.no_provenance_context_has_been_printed = True
         cfg.use.comment(
@@ -300,40 +287,22 @@ def build_no_provenance_node_usage(node: Optional[ProvNode],
         cfg.use.comment(
             "Original Node ID                       String Description")
     if node is None:
-        # the node is a !no-provenance input and we have only UUID
         var_name = 'no-provenance-node'
     else:
         var_name = camel_to_snake(node.type)
     ns.usg_var_namespace.update({uuid: var_name})
     ns.usg_var_namespace.wrap_val_in_angle_brackets(uuid)
 
-    # Make a usage variable for downstream consumption
     empty_var = cfg.use.usage_variable(
         ns.usg_var_namespace[uuid], lambda: None, 'artifact')
     ns.usg_vars.update({uuid: empty_var})
 
-    # Log the no-prov node
     cfg.use.comment(f"{uuid}   {ns.usg_vars[uuid].to_interface_name()}")
 
 
 def build_import_usage(node: ProvNode,
                        ns: NamespaceCollections,
                        cfg: ReplayConfig):
-    """
-    Given a ProvNode, adds an import usage example for it, roughly
-    resembling the following.
-    Returns nothing, modifying the passed usage instance in place.
-
-    raw_seqs = use.init_format('raw_seqs', lambda: None, ext='fastq.gz')
-    imported_seqs = use.import_from_format(
-        'emp_single_end_sequences',
-        'EMPSingleEndSequences',
-        raw_seqs
-    )
-
-    The `lambda: None` is a placeholder for some actual data factory,
-    and should not impact the rendered usage.
-    """
     format_id = node._uuid + '_f'
     ns.usg_var_namespace.update({format_id: camel_to_snake(node.type) + '_f'})
     format_for_import = cfg.use.init_format(
@@ -350,17 +319,6 @@ def build_action_usage(node: ProvNode,
                        std_actions: Dict[UUID, Dict[UUID, str]],
                        action_id: UUID,
                        cfg: ReplayConfig):
-    """
-    Adds an action usage example to use for some ProvNode.
-    Returns nothing, modifying the passed usage instance in place.
-
-    use.action(
-        use.UsageAction(plugin_id='diversity_lib',
-                        action_id='pielou_evenness'),
-        use.UsageInputs(table=ft),
-        use.UsageOutputNames(vector='pielou_vector')
-    )
-    """
     command_specific_md_context_has_been_printed = False
     plugin = node.action.plugin
     action = node.action.action_name
@@ -368,14 +326,10 @@ def build_action_usage(node: ProvNode,
 
     inputs = _collect_action_inputs(ns, node)
 
-    # Process outputs before params so we can access the unique output name
-    # from the namespace when dumping metadata to files below
     raw_outputs = std_actions[action_id].items()
     outputs = _uniquify_output_names(ns, raw_outputs)
 
     for param_name, param_val in node.action.parameters.items():
-        # We can currently assume that None arguments are only passed to params
-        # as default values, so we can skip these parameters entirely in replay
         if param_val is None:
             continue
 
@@ -391,7 +345,6 @@ def build_action_usage(node: ProvNode,
                 )
 
             if cfg.use_recorded_metadata:
-                # the local dir and fp where md will be saved (if at all) is:
                 md_fn = f'{plg_action_name}/{md_fn}'
                 md = init_md_from_recorded_md(
                     node, param_name, unique_md_id, ns.usg_var_namespace, cfg,
@@ -433,25 +386,18 @@ def build_action_usage(node: ProvNode,
         cfg.use.UsageInputs(**inputs),
         cfg.use.UsageOutputNames(**outputs))
 
-    # write the usage vars into the UsageVars dict so we can use em downstream
     for res in usg_var:
         uuid_key = ns.usg_var_namespace.get_key(value=res.name)
         ns.usg_vars[uuid_key] = res
 
 
 def _collect_action_inputs(ns: NamespaceCollections, node: ProvNode) -> dict:
-    """
-    Returns a dict containing the action Inputs from a ProvNode
-    {input_name: input_vars}
-    """
     inputs_dict = {}
     for input_name, uuids in node.action.inputs.items():
-        # Some optional inputs take None as a default
         if uuids is not None:
-            # Some inputs take collections of input strings, so:
             if type(uuids) is str:
                 inputs_dict.update({input_name: ns.usg_vars[uuids]})
-            else:  # it's a collection
+            else:
                 input_vars = []
                 for uuid in uuids:
                     input_vars.append(ns.usg_vars[uuid])
@@ -460,10 +406,6 @@ def _collect_action_inputs(ns: NamespaceCollections, node: ProvNode) -> dict:
 
 
 def _uniquify_output_names(ns: NamespaceCollections, raw_outputs) -> dict:
-    """
-    Returns a dict containing the uniquified output names from a ProvNode
-    {output_name: uniquified_output_name}
-    """
     outputs = {}
     for uuid, output_name in raw_outputs:
         ns.usg_var_namespace.update({uuid: output_name})
@@ -475,15 +417,6 @@ def _uniquify_output_names(ns: NamespaceCollections, raw_outputs) -> dict:
 def init_md_from_recorded_md(node: ProvNode, param_name: str, md_id: str,
                              ns: UsageVarsDict, cfg: ReplayConfig,
                              md_fn: FileName) -> UsageVariable:
-    """
-    initializes and returns a Metadata UsageVariable with Metadata scraped
-    and dumped to disk from provenance
-
-    Assumes it will not be called if no metadata has been dumped to disk.
-    This is enforced above in replay_provenance for faster failure
-
-    Raises a ValueError if the node has no metadata
-    """
     if not node.metadata:
         raise ValueError(
             'This function should only be called if the node has metadata.')
@@ -514,10 +447,6 @@ def init_md_from_recorded_md(node: ProvNode, param_name: str, md_id: str,
 def init_md_from_md_file(node: ProvNode, param_name: str, md_id: str,
                          ns: UsageVarsDict, cfg: ReplayConfig) -> \
         UsageVariable:
-    """
-    initializes and returns a Metadata UsageVariable with no real data,
-    mimicking a user passing md as a .tsv file
-    """
     plugin = node.action.plugin
     action = node.action.action_name
     md = cfg.use.init_metadata(ns[md_id], lambda: None)
@@ -532,13 +461,6 @@ def init_md_from_md_file(node: ProvNode, param_name: str, md_id: str,
 def init_md_from_artifacts(md_inf: MetadataInfo,
                            ns: NamespaceCollections,
                            cfg: ReplayConfig) -> UsageVariable:
-    """
-    initializes and returns a Metadata UsageVariable with no real data,
-    mimicking a user passing one or more QIIME 2 Artifacts as metadata
-
-    We expect these usage vars are already in the namespace as artifacts if
-    we're reading them in as metadata.
-    """
     if not md_inf.input_artifact_uuids:
         raise ValueError("This funtion should not be used if"
                          "MetadataInfo.input_artifact_uuids is empty.")
@@ -555,8 +477,6 @@ def init_md_from_artifacts(md_inf: MetadataInfo,
             art_as_md = ns.usg_vars[amd_id]
         md_files_in.append(art_as_md)
     if len(md_inf.input_artifact_uuids) > 1:
-        # We can't uniquify this normally, because one uuid can be merged with
-        # combinations of others. One UUID does not a unique merge-id make.
         merge_id = '-'.join(md_inf.input_artifact_uuids)
         ns.usg_var_namespace.update({merge_id: 'merged_artifacts'})
         merged_md = cfg.use.merge_metadata(ns.usg_var_namespace[merge_id],
@@ -567,15 +487,6 @@ def init_md_from_artifacts(md_inf: MetadataInfo,
 
 def dump_recorded_md_file(cfg: ReplayConfig, node: ProvNode, action_name: str,
                           md_id: str, fn: FileName):
-    """
-    Writes one metadata DataFrame passed to an action to .tsv
-    Each action gets its own directory containing relevant md files.
-
-    Raises a ValueError if the node has no metadata
-    """
-    # NOTE: node.metadata will also be None if no-parse-metadata is passed,
-    # which would error unpredictably if the check preventing md dumping with
-    # no-parse-provenance was removed from replay_provenance
     if node.metadata is None:
         raise ValueError(
             'This function should only be called if the node has metadata.')
@@ -596,9 +507,6 @@ def dump_recorded_md_file(cfg: ReplayConfig, node: ProvNode, action_name: str,
 
 def param_is_metadata_column(
         cfg: ReplayConfig, param: str, plg: str, action: str) -> bool:
-    """
-    Returns True if the param name `param` is registered as a MetadataColumn
-    """
     try:
         plugin = cfg.pm.get_plugin(id=plg)
     except KeyError as e:
@@ -616,15 +524,10 @@ def param_is_metadata_column(
     except KeyError:
         raise KeyError(f'No parameter currently registered with id: {param}')
 
-    # HACK, but it works without relying on Q2's type system
     return ('MetadataColumn' in str(param_spec.qiime_type))
 
 
 def uniquify_action_name(plugin: str, action: str, action_nmspace: set) -> str:
-    """
-    Creates a unique name by concatenating plugin_action_<counter>,
-    and adds the name to action_namespace before returning it
-    """
     counter = 0
     plg_action_name = f'{plugin}_{action}_{counter}'
     while plg_action_name in action_nmspace:
@@ -636,15 +539,10 @@ def uniquify_action_name(plugin: str, action: str, action_nmspace: set) -> str:
 
 def collect_citations(dag: ProvDAG, deduplicate: bool = True) -> \
         bp.bibdatabase.BibDatabase:
-    """
-    Returns a BibDatabase of all unique citations from a ProvDAG.
-    If `deduplicate`, refs will be heuristically deduplicated. e.g. by DOI
-    """
     bdb = bp.bibdatabase.BibDatabase()
     cits = []
     for n_id in dag:
         p_node = dag.get_node_data(n_id)
-        # Skip no-prov nodes, which never have citations anyway
         if p_node is not None:
             cit = list(p_node.citations.values())
             cits.extend(cit)
@@ -655,12 +553,6 @@ def collect_citations(dag: ProvDAG, deduplicate: bool = True) -> \
 
 
 class BibContent():
-    """
-    A hashable data container capturing common bibtex fields
-
-    Has many fields, b/c false negatives (i.e. self != other) are preferable.
-    It is better to keep two dupes than to deduplicate a unique entry.
-    """
     def __init__(self, entry):
         self.title = entry.get('title'),
         self.author = entry.get('author'),
@@ -692,10 +584,6 @@ class BibContent():
 
 
 def dedupe_citations(citations: List[Dict]) -> List[Dict]:
-    """
-    Heuristic attempts to reduce duplication in citations lists.
-    E.g. capturing only one citation per DOI, ensuring one framework citation
-    """
     dd_cits = []
     fw_cited = False
     id_set = set()
@@ -703,11 +591,9 @@ def dedupe_citations(citations: List[Dict]) -> List[Dict]:
     content_set = set()
     for entry in citations:
         id = entry['ID']
-        # Deduplicate on bibtex key
         if id in id_set:
             continue
 
-        # Write a single hardcoded framework citation
         if 'framework|qiime2' in id:
             if not fw_cited:
                 root = pkg_resources.resource_filename('provenance_lib', '.')
@@ -722,18 +608,15 @@ def dedupe_citations(citations: List[Dict]) -> List[Dict]:
                 fw_cited = True
             continue
 
-        # deduplicate on content
         entry_content = BibContent(entry)
         if entry_content in content_set:
             continue
         else:
             content_set.add(entry_content)
 
-        # Keep every unique entry without a doi
         if (doi := entry.get('doi')) is None:
             id_set.add(id)
             dd_cits.append(entry)
-        # Keep one unique entry per non-framework doi
         else:
             if doi not in doi_set:
                 id_set.add(id)
@@ -745,12 +628,6 @@ def dedupe_citations(citations: List[Dict]) -> List[Dict]:
 
 def replay_citations(dag: ProvDAG, out_fp: FileName, deduplicate: bool = True,
                      suppress_header: bool = False):
-    """
-    Writes a .bib file representing all unique citations from a ProvDAG to disk
-    If `deduplicate`, refs will be heuristically deduplicated. e.g. by DOI
-
-    TODO: replay_citations_from_fp
-    """
     bib_db = collect_citations(dag, deduplicate=deduplicate)
     boundary = '#' * 79
     header = []
@@ -803,8 +680,6 @@ def replay_supplement(payload: Union[FileName, ProvDAG],
       - parse_metadata
       - recurse
     """
-    # The ProvDAGParser handles ProvDAGs quickly, so we can just throw whatever
-    # we get at this initializer instead of maintaining per-data-type functions
     dag = ProvDAG(artifact_data=payload, validate_checksums=validate_checksums,
                   parse_metadata=parse_metadata, recurse=recurse,
                   verbose=verbose)
@@ -816,9 +691,15 @@ def replay_supplement(payload: Union[FileName, ProvDAG],
         }
 
         for usage_driver in DRIVER_NAMES:
-            md_out_fp = tmpdir_path / 'recorded_metadata'
+            # Use a relative path so the generated scripts reference
+            # 'recorded_metadata/' after extraction, not the temp dir
+            # that will be gone by then (resolves issue #100).
+            script_md_out_fp = 'recorded_metadata'
             rel_fp = filenames[usage_driver]
             tmp_fp = tmpdir_path / rel_fp
+            # Still write the actual metadata into the temp dir so it
+            # ends up in the zip, but tell the script to look in the
+            # relative location it will occupy post-extraction.
             replay_provenance(
                 payload=dag,
                 out_fp=str(tmp_fp),
@@ -827,7 +708,7 @@ def replay_supplement(payload: Union[FileName, ProvDAG],
                 suppress_header=suppress_header,
                 verbose=verbose,
                 dump_recorded_metadata=dump_recorded_metadata,
-                md_out_fp=md_out_fp)
+                md_out_fp=script_md_out_fp)
             print(f'{usage_driver} replay script written to {rel_fp}')
 
         tmp_fp = tmpdir_path / 'citations.bib'
@@ -836,7 +717,6 @@ def replay_supplement(payload: Union[FileName, ProvDAG],
         print('citations bibtex file written to citations.bib')
 
         out_fp = pathlib.Path(os.path.realpath(out_fp))
-        # Drop .zip suffix if any so that we don't get some_file.zip.zip
         if out_fp.suffix == '.zip':
             out_fp = out_fp.with_suffix('')
 
